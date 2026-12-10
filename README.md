@@ -1,6 +1,6 @@
-# Book CRUD REST API with Spring Data JPA
+# Book CRUD REST API with Validation and Global Error Handling
 
-A Spring Boot REST API that provides full CRUD (Create, Read, Update, Delete) operations for a `Book` entity. Data is persisted with Spring Data JPA in a file-based H2 database, so books are still there after the application restarts.
+A Spring Boot REST API that provides full CRUD (Create, Read, Update, Delete) operations for a `Book` entity. Data is persisted with Spring Data JPA in a file-based H2 database, so books are still there after the application restarts. Request bodies are validated with Bean Validation, and all errors are returned in one consistent JSON format by a `@ControllerAdvice` class.
 
 ## Tech Stack
 - Java 17
@@ -17,10 +17,14 @@ book-crud/
 └── src/main/java/com/skillpilot/bookcrud/
     ├── BookCrudApplication.java        (entry point)
     ├── model/Book.java                 (JPA entity, annotated with @Entity)
+    ├── dto/BookRequest.java            (request DTO with validation annotations)
     ├── repository/BookRepository.java  (Spring Data JPA repository)
     ├── service/BookService.java        (business logic)
     ├── controller/BookController.java  (REST endpoints)
-    └── exception/                      (404 and validation error handling)
+    └── exception/
+        ├── GlobalExceptionHandler.java (@ControllerAdvice)
+        ├── ErrorResponse.java          (custom error body)
+        └── BookNotFoundException.java
 ```
 
 ## How It Works
@@ -37,8 +41,7 @@ The controller maps each HTTP method to a service call, and the service uses the
 | PUT    | `/api/books/{id}` | Update a book      | 200 OK         |
 | DELETE | `/api/books/{id}` | Delete a book      | 204 No Content |
 
-Errors: `404 Not Found` if the id does not exist, `400 Bad Request` if validation fails
-(title and author are required, price must be greater than 0).
+Errors are returned as JSON, see **Validation and Error Handling** below.
 
 ### Book JSON
 ```json
@@ -47,6 +50,59 @@ Errors: `404 Not Found` if the id does not exist, `400 Bad Request` if validatio
   "author": "Robert C. Martin",
   "isbn": "9780132350884",
   "price": 499.0
+}
+```
+
+## Validation and Error Handling
+
+`BookRequest` (used for POST and PUT) has these rules, checked because the controller parameter is marked `@Valid`:
+
+| Field    | Rule                                  |
+|----------|---------------------------------------|
+| `title`  | required (not blank), max 100 chars   |
+| `author` | required (not blank)                  |
+| `price`  | must be greater than 0                |
+
+`GlobalExceptionHandler` (`@ControllerAdvice`) turns exceptions into a standard `ErrorResponse`:
+
+| Situation                              | Exception                              | Status |
+|----------------------------------------|----------------------------------------|--------|
+| Invalid request body                   | `MethodArgumentNotValidException`      | 400    |
+| Malformed or missing JSON body         | `HttpMessageNotReadableException`      | 400    |
+| Wrong id type, e.g. `/api/books/abc`   | `MethodArgumentTypeMismatchException`  | 400    |
+| Book id does not exist                 | `BookNotFoundException`                | 404    |
+| Any other unexpected error             | `Exception`                            | 500    |
+
+### Example: invalid payload
+Request: `POST /api/books`
+```json
+{ "title": "", "author": "", "price": -5 }
+```
+Response: `400 Bad Request`
+```json
+{
+  "timestamp": "2026-12-10T12:00:00.123",
+  "status": 400,
+  "error": "Bad Request",
+  "message": "Validation failed",
+  "path": "/api/books",
+  "fieldErrors": {
+    "title": "title is required",
+    "author": "author is required",
+    "price": "price must be greater than 0"
+  }
+}
+```
+
+### Example: book not found
+`GET /api/books/9999` -> `404 Not Found`
+```json
+{
+  "timestamp": "2026-12-10T12:00:00.123",
+  "status": 404,
+  "error": "Not Found",
+  "message": "Book not found with id 9999",
+  "path": "/api/books/9999"
 }
 ```
 
@@ -71,7 +127,7 @@ Stop the app before deleting the `data/` folder if you want a fresh database.
 
 ## Testing with Postman
 Import `postman/book-crud.postman_collection.json` into Postman. It contains one request for each endpoint.
-Run **Create book** first, then the others (they use id `1`).
+Run **Create book** first, then the others (they use id `1`). The `ERROR - ...` requests show the validation and error responses.
 
 ## Testing with curl (Linux / macOS / Git Bash)
 ```bash
@@ -121,11 +177,11 @@ mvnw.cmd test      # Windows
 5. Optionally open the H2 console and run `SELECT * FROM BOOK;`.
 
 ## Implementation Steps
-1. Annotated the `Book` entity with `@Entity` (plus `@Id` and `@GeneratedValue`).
-2. Configured `application.yml` for the H2 datasource and JPA.
-3. Injected `BookRepository` into `BookService`.
-4. Updated `BookController` to call the service, which uses the repository.
-5. Validated persistence through API calls and a restart of the application.
+1. Created `BookRequest`, a DTO with validation annotations (`@NotBlank`, `@Size`, `@Positive`).
+2. Added `@Valid` to the `@RequestBody` parameters of the POST and PUT methods in `BookController`.
+3. Defined `GlobalExceptionHandler` annotated with `@ControllerAdvice`.
+4. Mapped `MethodArgumentNotValidException` (and other exceptions) to the custom `ErrorResponse`.
+5. Tested invalid payload handling with Postman and automated MockMvc tests (`BookControllerValidationTest`).
 
 ## Troubleshooting
 - **Port 8080 already in use:** add `server.port: 8081` to `application.yml`.
